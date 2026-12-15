@@ -242,6 +242,7 @@ Uso mínimo, solo para capturar filas en columnas fijas:
 | `wrap` | La celda puede partirse en varias líneas |
 | `headerClass`, `cellClass` | Clases extra del encabezado o de las celdas de esa columna |
 | `draggable`, `editable`, `removable` | En `false` bloquean esa acción solo en esa columna |
+| `ownCell` | El slot de la celda pinta su propio `<td>` (la tabla no lo envuelve). Para apps que ya tienen celdas editables que son un `<td>`; se les aplican las mismas líneas |
 
 Cualquier otro campo (un tipo, una unidad…) llega tal cual a los slots y eventos.
 
@@ -274,8 +275,17 @@ Cualquier otro campo (un tipo, una unidad…) llega tal cual a los slots y event
 | `column-tools` | `hover` | `hover`: ✎ y papelera aparecen al pasar el puntero (siempre en pantallas táctiles). `always`: siempre |
 | `sticky-add-row` | `true` | «Nueva fila» sigue visible aunque la tabla se desplace a la derecha |
 | `hide-number-spinners` | `true` | Quita las flechas de los campos numéricos de las celdas |
-| `row-class` | — | Clase extra por fila: fija o `(row, index) => …` |
-| `add-row-label`, `add-column-label`, `edit-column-label`, `remove-column-label`, `remove-row-label`, `drag-column-label` | rótulos en español | Textos de los botones y sus ayudas |
+| `row-class` | — | Clase extra por fila: fija o `(row, index, { isChild, parent, childIndex }) => …` |
+| `children-key` | — | Campo de cada fila con sus filas hijas. Sin él no hay filas hijas |
+| `row-expandable` | — | `(row) => boolean`: la fila tiene flecha aunque aún no tenga hijas. Sin ella, solo las que tienen |
+| `collapsible` | `true` | `false`: las hijas se ven siempre, sin flecha |
+| `can-add-child-row` | — | `(row) => boolean`: fila «Agregar fila» bajo las hijas de esa fila; emite `add-child-row` |
+| `selectable` | `false` | Casilla en cada fila y «todas» en el encabezado. Funciona también en `readonly` |
+| `selected-keys` | `[]` | Llaves (texto, las de `row-key`) de las filas marcadas; sirve `v-model:selected-keys` |
+| `row-selectable` | — | `(row, { isChild, parent }) => boolean`. Sin ella, se marcan las filas principales |
+| `duplicate-row-shortcut`, `remove-row-shortcut` | — | Atajo o lista de atajos (`['Alt+Delete', 'Alt+Backspace']`) que duplican o quitan la fila con el foco |
+| `shortcut-container` | — | Selector de un contenedor (la tarjeta) que también cuenta como «dentro de la tabla» para los atajos |
+| `add-row-label`, `add-column-label`, `edit-column-label`, `remove-column-label`, `remove-row-label`, `drag-column-label`, `add-child-row-label`, `expand-row-label`, `collapse-row-label`, `select-row-label`, `select-all-label` | rótulos en español | Textos de los botones y sus ayudas |
 | `empty-text` | `Sin filas.` | Texto con columnas y sin filas |
 | `no-columns-text` | `Sin columnas.` | Texto sin columnas |
 
@@ -283,11 +293,12 @@ Cualquier otro campo (un tipo, una unidad…) llega tal cual a los slots y event
 
 | Slot | Props | Para qué |
 |---|---|---|
-| `cell-{key}` | `row`, `column`, `rowIndex`, `columnIndex`, `value` | Contenido de la celda de una columna |
+| `cell-{key}` | `row`, `column`, `rowIndex`, `columnIndex`, `value`, `isChild`, `parent`, `childIndex`, `expandable`, `expanded`, `toggle` | Contenido de la celda de una columna. En una fila hija, `rowIndex` es el de su fila principal |
 | `cell` | los mismos | Contenido de cualquier celda sin slot propio (útil con columnas dinámicas) |
 | `head-{key}`, `head` | `column`, `index` | Rótulo del encabezado |
 | `column-tools` | `column`, `index` | Botones extra junto a ✎ y la papelera |
-| `row-actions` | `row`, `rowIndex` | Reemplaza la papelera de la fila |
+| `row-actions` | `row`, `rowIndex`, `isChild`, `parent`, `childIndex` | Reemplaza la papelera de la fila. Con este slot la columna de acciones se muestra aunque la tabla sea `readonly` |
+| `add-child-row` | `row`, `rowIndex`, `add` | Reemplaza el botón «Agregar fila» bajo las hijas |
 | `add-row` | `add` | Reemplaza el contenido de la fila «Nueva fila»; `add()` agrega |
 | `empty`, `no-columns` | — | Reemplazan los textos vacíos |
 | `footer` | `columns`, `totalColumns` | Filas propias en el `<tfoot>` (totales, por ejemplo) |
@@ -302,7 +313,36 @@ Cualquier otro campo (un tipo, una unidad…) llega tal cual a los slots y event
 | `edit-column` | `column`, `index` | Clic en el rótulo o en ✎ |
 | `remove-column` | `column`, `index` | Clic en la papelera de la columna |
 | `add-row` | — | Clic en «Nueva fila» o el atajo |
-| `remove-row` | `row`, `index` | Clic en la papelera de la fila |
+| `remove-row` | `row`, `index`, `{ isChild, parent, childIndex }` | Clic en la papelera de la fila o su atajo |
+| `duplicate-row` | `row`, `index`, `{ isChild, parent, childIndex }` | Atajo de duplicar con el foco en la fila |
+| `add-child-row` | `row`, `index` | Clic en «Agregar fila» bajo las hijas de la fila |
+| `toggle-row` | `row`, `index`, `expanded` | El usuario despliega u oculta las hijas |
+| `update:selected-keys` | llaves | Cambia la selección |
+| `selection-change` | `{ keys, rows }` | Lo mismo, con las filas marcadas |
+
+#### Filas hijas y selección
+
+Para detalles con componentes (un equipo y sus piezas, un kit y sus artículos): cada fila trae sus
+hijas en el campo de `children-key` y la tabla las pinta debajo, con una flecha para ocultarlas.
+Las hijas usan los mismos slots de celda con `isChild` en `true`; sus llaves (`row-key`) deben ser
+únicas en toda la tabla.
+
+```vue
+<EditableTable
+    :columns="columnas"
+    :rows="detalles"
+    row-key="uuid"
+    children-key="articulos"
+    :can-add-child-row="(fila) => fila.esEquipo"
+    selectable
+    v-model:selected-keys="marcados"
+    :remove-row-shortcut="['Alt+Delete', 'Alt+Backspace']"
+    @add-child-row="agregarArticulo"
+    @remove-row="quitar"
+>
+    <template #cell-producto="{ row, isChild }">…</template>
+</EditableTable>
+```
 
 La utilidad `moveItem(lista, desde, hasta)` también se exporta, por si la app reordena por su
 cuenta: devuelve una copia sin tocar la original.
