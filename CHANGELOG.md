@@ -4,6 +4,31 @@ Cambios de `sodeker/vue-tables`. Las versiones siguen [SemVer](https://semver.or
 mientras el diseño se define van en `0.x`, y un cambio que obliga a ajustar las apps sube el
 número del medio.
 
+## [0.0.4] - 2026-12-15
+
+**Acción en la app:** ninguna para lo que ya existe: sin las props nuevas la tabla funciona igual.
+Única diferencia visible: una tabla `readonly` que pasa el slot `row-actions` ahora muestra esa
+columna (antes la ocultaba).
+
+### Agregado
+
+- `EditableTable`: filas hijas. `children-key`, `row-expandable` y `collapsible`; la flecha
+  despliega u oculta las hijas (`toggle-row`) y `can-add-child-row` agrega la fila «Agregar fila»
+  bajo ellas (`add-child-row`, slot `add-child-row`). Los slots de celda y de acciones reciben
+  `isChild`, `parent` y `childIndex`.
+- `EditableTable`: selección de filas. `selectable`, `v-model:selected-keys`, `row-selectable`,
+  casilla «todas» en el encabezado y `selection-change` con las filas marcadas.
+- `EditableTable`: atajos sobre la fila con el foco. `duplicate-row-shortcut` (`duplicate-row`) y
+  `remove-row-shortcut` (`remove-row`), con uno o varios atajos; antes de emitir, el campo activo
+  pierde el foco para que la app reciba su último valor. `shortcut-container` amplía el alcance
+  `focus` a un contenedor.
+- `EditableTable`: `ownCell` en la columna para que el slot pinte su propio `<td>`.
+
+### Cambiado
+
+- `EditableTable`: con el slot `row-actions` la columna de acciones se muestra también en
+  `readonly`. El atajo de agregar fila se escucha en captura, para ganarle a los campos.
+
 ## [0.0.3] - 2026-11-19
 
 **Acción en la app:** ninguna para lo que ya existe: sin las props nuevas las dos tablas funcionan
