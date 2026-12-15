@@ -9,8 +9,13 @@
  * `update:columns` con el nuevo orden (sirve `v-model:columns`); agregar o quitar
  * filas y columnas solo avisa con un evento, y la app decide (confirmar, abrir un
  * modal, armar la fila nueva…). Cada acción se enciende o se apaga con props.
+ *
+ * Opcionales: filas hijas que se despliegan bajo su fila (`children-key`), selección
+ * de filas con casillas (`selectable`) y atajos para duplicar o quitar la fila que
+ * tiene el foco. Una columna con `ownCell` deja que su slot pinte el <td> completo,
+ * para apps que ya tienen celdas editables propias.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue';
 import { paginationItems } from '../utils/pagination.js';
 import { moveItem } from '../utils/reorder.js';
 import { matchesShortcut, parseShortcut } from '../utils/shortcut.js';
@@ -20,8 +25,9 @@ const props = defineProps({
     id: { type: String, default: null },
     /**
      * Columnas: { key, label, width?, minWidth?, align?: 'start'|'center'|'end', wrap?,
-     * headerClass?, cellClass?, draggable?: false, editable?: false, removable?: false }.
+     * headerClass?, cellClass?, draggable?: false, editable?: false, removable?: false, ownCell? }.
      * `draggable`, `editable` y `removable` en false bloquean esa acción solo en esa columna.
+     * `ownCell`: el slot de la celda pinta su propio <td> (la tabla no lo envuelve).
      */
     columns: { type: Array, required: true },
     rows: { type: Array, required: true },
@@ -75,6 +81,35 @@ const props = defineProps({
     /** Clase extra por fila: fija o `(row, index) => string|object|array`. */
     rowClass: { type: [Function, String, Array, Object], default: null },
 
+    /* ---------- Filas hijas ---------- */
+    /** Campo de cada fila con sus filas hijas. Sin él, la tabla no tiene filas hijas. */
+    childrenKey: { type: String, default: null },
+    /** `(row) => boolean`: la fila se puede desplegar aunque aún no tenga hijas. Sin ella, solo las que tienen. */
+    rowExpandable: { type: Function, default: null },
+    /** `false`: las filas hijas se muestran siempre, sin flecha para ocultarlas. */
+    collapsible: { type: Boolean, default: true },
+    /** `(row) => boolean`: muestra «Agregar fila hija» bajo las hijas de esa fila. */
+    canAddChildRow: { type: Function, default: null },
+
+    /* ---------- Selección ---------- */
+    /** Casilla en cada fila y «todas» en el encabezado. Funciona también en `readonly`. */
+    selectable: { type: Boolean, default: false },
+    /** Llaves (texto) de las filas marcadas; sirve `v-model:selected-keys`. */
+    selectedKeys: { type: Array, default: () => [] },
+    /** `(row, { isChild, parent }) => boolean`: qué filas se pueden marcar. Sin ella, todas las principales. */
+    rowSelectable: { type: Function, default: null },
+
+    /* ---------- Atajos de fila ---------- */
+    /** Atajo (o lista de atajos) para duplicar la fila con el foco: emite `duplicate-row`. */
+    duplicateRowShortcut: { type: [String, Array], default: null },
+    /** Atajo (o lista: `['Alt+Delete', 'Alt+Backspace']`) para quitar la fila con el foco: emite `remove-row`. */
+    removeRowShortcut: { type: [String, Array], default: null },
+    /**
+     * Selector de un contenedor (la tarjeta, por ejemplo) que cuenta como «dentro de la
+     * tabla» para los atajos con alcance `focus`.
+     */
+    shortcutContainer: { type: String, default: null },
+
     /* ---------- Rótulos ---------- */
     addRowLabel: { type: String, default: 'Nueva fila' },
     addColumnLabel: { type: String, default: 'Agregar columna' },
@@ -84,6 +119,11 @@ const props = defineProps({
     dragColumnLabel: { type: String, default: 'Arrastre para mover la columna' },
     emptyText: { type: String, default: 'Sin filas.' },
     noColumnsText: { type: String, default: 'Sin columnas.' },
+    addChildRowLabel: { type: String, default: 'Agregar fila' },
+    expandRowLabel: { type: String, default: 'Mostrar filas hijas' },
+    collapseRowLabel: { type: String, default: 'Ocultar filas hijas' },
+    selectRowLabel: { type: String, default: 'Seleccionar fila' },
+    selectAllLabel: { type: String, default: 'Seleccionar todas' },
 });
 
 const emit = defineEmits([
@@ -94,8 +134,14 @@ const emit = defineEmits([
     'remove-column',
     'add-row',
     'remove-row',
+    'duplicate-row',
+    'add-child-row',
+    'toggle-row',
+    'update:selectedKeys',
+    'selection-change',
 ]);
 
+const slots = useSlots();
 const root = ref(null);
 const body = ref(null);
 
@@ -120,9 +166,11 @@ const columnsReached = computed(() => props.maxColumns !== null && props.columns
 const showAddRow = computed(() => editable.value && props.canAddRows && props.columns.length > 0 && !rowsReached.value);
 const showAddColumn = computed(() => editable.value && props.canAddColumns && !columnsReached.value);
 const showRemoveRow = computed(() => editable.value && props.canRemoveRows);
-/** Última columna: el + del encabezado y la papelera (o el slot) de cada fila. */
-const hasActionsColumn = computed(() => showAddColumn.value || showRemoveRow.value);
-const totalColumns = computed(() => props.columns.length + (props.rowNumbers ? 1 : 0) + (hasActionsColumn.value ? 1 : 0));
+/** Última columna: el + del encabezado y la papelera (o el slot `row-actions`) de cada fila. */
+const hasActionsColumn = computed(() => showAddColumn.value || showRemoveRow.value || !!slots['row-actions']);
+/** Columnas antes de las de datos: número, casilla y flecha. */
+const leadingColumns = computed(() => (props.rowNumbers ? 1 : 0) + (props.selectable ? 1 : 0) + (hasToggleColumn.value ? 1 : 0));
+const totalColumns = computed(() => props.columns.length + leadingColumns.value + (hasActionsColumn.value ? 1 : 0));
 
 function canDrag(column) {
     return editable.value && props.canReorderColumns && column?.draggable !== false && props.columns.length > 1;
@@ -151,8 +199,8 @@ function columnStyle(column) {
     return Object.keys(style).length ? style : null;
 }
 
-function rowClasses(row, index) {
-    return typeof props.rowClass === 'function' ? props.rowClass(row, index) : props.rowClass;
+function rowClasses(row, index, context = { isChild: false, parent: null, childIndex: null }) {
+    return typeof props.rowClass === 'function' ? props.rowClass(row, index, context) : props.rowClass;
 }
 
 /* ---------- Mover columnas ---------- */
@@ -232,6 +280,184 @@ watch(lastPage, (last) => {
     if (page.value > last) page.value = last;
 });
 
+/* ---------- Filas hijas ---------- */
+
+const collapsed = ref(new Set());
+
+function childrenOf(row) {
+    if (!props.childrenKey) return [];
+    const children = row?.[props.childrenKey];
+    return Array.isArray(children) ? children : [];
+}
+
+function isExpandable(row) {
+    if (!props.childrenKey) return false;
+    if (typeof props.rowExpandable === 'function' && props.rowExpandable(row)) return true;
+    return childrenOf(row).length > 0;
+}
+
+/** Las filas hijas se ven de entrada; el usuario las oculta con la flecha. */
+function isExpanded(row, index) {
+    return !props.collapsible || !collapsed.value.has(String(rowId(row, index)));
+}
+
+function toggleRow(row, index) {
+    const key = String(rowId(row, index));
+    const next = new Set(collapsed.value);
+    const expanded = next.has(key);
+    if (expanded) next.delete(key);
+    else next.add(key);
+    collapsed.value = next;
+    emit('toggle-row', row, index, expanded);
+}
+
+const hasToggleColumn = computed(() => !!props.childrenKey && props.rows.some((row) => isExpandable(row)));
+
+function showAddChild(row) {
+    return editable.value && typeof props.canAddChildRow === 'function' && !!props.canAddChildRow(row);
+}
+
+/**
+ * Lo que pinta el <tbody> de la página: cada fila, sus hijas si está desplegada y la
+ * fila «Agregar fila hija». `rowIndex` es siempre el de la fila principal en `rows`.
+ */
+const pageEntries = computed(() => {
+    const entries = [];
+    pageRows.value.forEach((row, offset) => {
+        const rowIndex = firstIndex.value + offset;
+        const key = rowId(row, rowIndex);
+        const expandable = isExpandable(row);
+        const expanded = expandable && isExpanded(row, rowIndex);
+        entries.push({ type: 'row', key, row, rowIndex, isChild: false, parent: null, childIndex: null, expandable, expanded });
+        if (!expanded) return;
+        childrenOf(row).forEach((child, childIndex) => {
+            entries.push({
+                type: 'row',
+                key: `${key}::${rowId(child, childIndex)}`,
+                row: child,
+                rowIndex,
+                isChild: true,
+                parent: row,
+                childIndex,
+                expandable: false,
+                expanded: false,
+            });
+        });
+        if (showAddChild(row)) entries.push({ type: 'add-child', key: `${key}::add`, row, rowIndex });
+    });
+    return entries;
+});
+
+function slotScope(entry, column, columnIndex) {
+    return {
+        row: entry.row,
+        column,
+        rowIndex: entry.rowIndex,
+        columnIndex,
+        value: props.cellValue(entry.row, column),
+        isChild: entry.isChild,
+        parent: entry.parent,
+        childIndex: entry.childIndex,
+        expandable: entry.expandable,
+        expanded: entry.expanded,
+        toggle: () => toggleRow(entry.row, entry.rowIndex),
+    };
+}
+
+function rowContext(entry) {
+    return { isChild: entry.isChild, parent: entry.parent, childIndex: entry.childIndex };
+}
+
+function entryClasses(entry) {
+    return [
+        entry.isChild ? rowClasses(entry.row, entry.rowIndex, rowContext(entry)) : rowClasses(entry.row, entry.rowIndex),
+        { 'is-child': entry.isChild, 'is-selected': isSelected(entry) },
+    ];
+}
+
+/* ---------- Selección ---------- */
+
+/**
+ * Llave de la fila en `selected-keys`: la de `row-key`, también para las hijas (deben
+ * ser únicas en toda la tabla). Sin `row-key`, la posición, con la del padre delante.
+ */
+function selectionKey(row, index, parent = null) {
+    const own = String(rowId(row, index));
+    if (!parent || props.rowKey) return own;
+    return `${rowId(parent, props.rows.indexOf(parent))}::${own}`;
+}
+
+function canSelect(row, context) {
+    if (!props.selectable) return false;
+    if (typeof props.rowSelectable === 'function') return !!props.rowSelectable(row, context);
+    return !context.isChild;
+}
+
+/** Todas las filas que se pueden marcar, en todas las páginas (las hijas, si están a la vista). */
+const selectableEntries = computed(() => {
+    if (!props.selectable) return [];
+    const entries = [];
+    props.rows.forEach((row, rowIndex) => {
+        if (canSelect(row, { isChild: false, parent: null })) {
+            entries.push({ key: selectionKey(row, rowIndex), row });
+        }
+        if (!isExpandable(row) || !isExpanded(row, rowIndex)) return;
+        childrenOf(row).forEach((child, childIndex) => {
+            if (canSelect(child, { isChild: true, parent: row })) {
+                entries.push({ key: selectionKey(child, childIndex, row), row: child });
+            }
+        });
+    });
+    return entries;
+});
+
+const selectedSet = computed(() => new Set((props.selectedKeys || []).map(String)));
+const allSelected = computed(
+    () => selectableEntries.value.length > 0 && selectableEntries.value.every((entry) => selectedSet.value.has(entry.key)),
+);
+const someSelected = computed(() => !allSelected.value && selectableEntries.value.some((entry) => selectedSet.value.has(entry.key)));
+
+function entrySelectionKey(entry) {
+    return entry.isChild ? selectionKey(entry.row, entry.childIndex, entry.parent) : selectionKey(entry.row, entry.rowIndex);
+}
+
+function entrySelectable(entry) {
+    return canSelect(entry.row, { isChild: entry.isChild, parent: entry.parent });
+}
+
+function isSelected(entry) {
+    return props.selectable && selectedSet.value.has(entrySelectionKey(entry));
+}
+
+function emitSelection(keys) {
+    const unique = [...new Set(keys.map(String))];
+    emit('update:selectedKeys', unique);
+    emit('selection-change', {
+        keys: unique,
+        rows: selectableEntries.value.filter((entry) => unique.includes(entry.key)).map((entry) => entry.row),
+    });
+}
+
+function toggleSelection(entry, checked) {
+    const key = entrySelectionKey(entry);
+    const next = new Set(selectedSet.value);
+    if (checked) next.add(key);
+    else next.delete(key);
+    emitSelection([...next]);
+}
+
+function toggleAll(checked) {
+    emitSelection(checked ? selectableEntries.value.map((entry) => entry.key) : []);
+}
+
+// Una fila que desaparece (o deja de poderse marcar) sale de la selección.
+watch(selectableEntries, (entries) => {
+    if (!props.selectable || !selectedSet.value.size) return;
+    const valid = new Set(entries.map((entry) => entry.key));
+    const kept = [...selectedSet.value].filter((key) => valid.has(key));
+    if (kept.length !== selectedSet.value.size) emitSelection(kept);
+});
+
 /* ---------- Filas ---------- */
 
 function requestAddRow() {
@@ -252,29 +478,81 @@ watch(
         page.value = pageOf(index);
         if (!props.focusNewRow) return;
         await nextTick();
-        body.value?.querySelectorAll(':scope > tr.vt-editable__row')[index - firstIndex.value]?.querySelector(FOCUSABLE)?.focus();
+        const tr = body.value?.querySelector(`:scope > tr[data-vt-key="${CSS.escape(String(keys[index]))}"]`);
+        tr?.querySelector(FOCUSABLE)?.focus();
     },
 );
 
-/* ---------- Atajo ---------- */
+/* ---------- Atajos ---------- */
 
 const shortcut = computed(() => parseShortcut(props.addRowShortcut));
+const parseShortcuts = (value) => (Array.isArray(value) ? value : [value]).map(parseShortcut).filter(Boolean);
+const duplicateShortcuts = computed(() => parseShortcuts(props.duplicateRowShortcut));
+const removeShortcuts = computed(() => parseShortcuts(props.removeRowShortcut));
 
-function onKeydown(event) {
-    if (!shortcut.value || !showAddRow.value || !matchesShortcut(event, shortcut.value)) return;
-    if (props.shortcutScope === 'focus' && !root.value?.contains(document.activeElement)) return;
-    event.preventDefault();
-    requestAddRow();
+/** Última fila que tuvo el foco: la de los atajos de duplicar y quitar. */
+const focusedKey = ref(null);
+
+function onFocusIn(event) {
+    const tr = event.target?.closest?.('tr[data-vt-key]');
+    if (tr && body.value?.contains(tr)) focusedKey.value = tr.getAttribute('data-vt-key');
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
+function shortcutContainerElement() {
+    if (!props.shortcutContainer) return null;
+    return root.value?.closest(props.shortcutContainer) ?? document.querySelector(props.shortcutContainer);
+}
+
+function focusInScope() {
+    const active = document.activeElement;
+    if (root.value?.contains(active)) return true;
+    return !!shortcutContainerElement()?.contains(active);
+}
+
+function focusedEntry() {
+    if (focusedKey.value === null) return null;
+    return pageEntries.value.find((entry) => entry.type === 'row' && String(entry.key) === focusedKey.value) ?? null;
+}
+
+/** Saca el foco del campo para que la app reciba su último valor antes de duplicar o quitar. */
+async function flushActiveField() {
+    const active = document.activeElement;
+    if (root.value?.contains(active) && active?.matches?.('input, textarea, [contenteditable="true"]')) {
+        active.blur();
+        await nextTick();
+    }
+}
+
+async function onKeydown(event) {
+    if (shortcut.value && matchesShortcut(event, shortcut.value)) {
+        if (!showAddRow.value) return;
+        if (props.shortcutScope === 'focus' && !focusInScope()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        requestAddRow();
+        return;
+    }
+    const duplicate = duplicateShortcuts.value.some((parsed) => matchesShortcut(event, parsed));
+    const remove = !duplicate && removeShortcuts.value.some((parsed) => matchesShortcut(event, parsed));
+    if (!editable.value || (!duplicate && !remove) || !focusInScope()) return;
+    const entry = focusedEntry();
+    if (!entry) return;
+    event.preventDefault();
+    event.stopPropagation();
+    await flushActiveField();
+    emit(duplicate ? 'duplicate-row' : 'remove-row', entry.row, entry.rowIndex, rowContext(entry));
+}
+
+// En captura: el atajo gana a los campos de la celda (Alt+Retroceso dentro de un input).
+onMounted(() => window.addEventListener('keydown', onKeydown, true));
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true));
 </script>
 
 <template>
     <div
         ref="root"
         class="vt-editable"
+        @focusin="onFocusIn"
         :class="{
             'is-bordered': bordered,
             'is-striped': striped,
@@ -289,6 +567,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
                 <thead>
                     <tr>
                         <th v-if="rowNumbers" scope="col" class="vt-editable__index">#</th>
+                        <th v-if="selectable" scope="col" class="vt-editable__select">
+                            <input
+                                type="checkbox"
+                                class="vt-editable__check"
+                                :checked="allSelected"
+                                :indeterminate.prop="someSelected"
+                                :disabled="!selectableEntries.length"
+                                :title="selectAllLabel"
+                                :aria-label="selectAllLabel"
+                                @change="toggleAll($event.target.checked)"
+                            />
+                        </th>
+                        <th v-if="hasToggleColumn" scope="col" class="vt-editable__toggle" aria-hidden="true"></th>
                         <th
                             v-for="(column, index) in columns"
                             :key="columnId(column, index)"
@@ -386,53 +677,94 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
                         </td>
                     </tr>
                     <template v-else>
-                        <tr
-                            v-for="(row, offset) in pageRows"
-                            :key="rowId(row, firstIndex + offset)"
-                            class="vt-editable__row"
-                            :class="rowClasses(row, firstIndex + offset)"
-                        >
-                            <td v-if="rowNumbers" class="vt-editable__index">{{ firstIndex + offset + 1 }}</td>
-                            <td
-                                v-for="(column, columnIndex) in columns"
-                                :key="columnId(column, columnIndex)"
-                                :class="[alignClass(column), column.cellClass]"
+                        <template v-for="entry in pageEntries" :key="entry.key">
+                            <tr
+                                v-if="entry.type === 'row'"
+                                class="vt-editable__row"
+                                :class="entryClasses(entry)"
+                                :data-vt-key="entry.key"
                             >
-                                <slot
-                                    :name="`cell-${columnId(column, columnIndex)}`"
-                                    :row="row"
-                                    :column="column"
-                                    :rowIndex="firstIndex + offset"
-                                    :columnIndex="columnIndex"
-                                    :value="cellValue(row, column)"
-                                >
-                                    <slot
-                                        name="cell"
-                                        :row="row"
-                                        :column="column"
-                                        :rowIndex="firstIndex + offset"
-                                        :columnIndex="columnIndex"
-                                        :value="cellValue(row, column)"
-                                    >
-                                        {{ cellValue(row, column) }}
-                                    </slot>
-                                </slot>
-                            </td>
-                            <td v-if="hasActionsColumn" class="vt-editable__actions">
-                                <slot name="row-actions" :row="row" :rowIndex="firstIndex + offset">
+                                <td v-if="rowNumbers" class="vt-editable__index">{{ entry.isChild ? '' : entry.rowIndex + 1 }}</td>
+                                <td v-if="selectable" class="vt-editable__select">
+                                    <input
+                                        v-if="entrySelectable(entry)"
+                                        type="checkbox"
+                                        class="vt-editable__check"
+                                        :checked="isSelected(entry)"
+                                        :title="selectRowLabel"
+                                        :aria-label="selectRowLabel"
+                                        @change="toggleSelection(entry, $event.target.checked)"
+                                    />
+                                </td>
+                                <td v-if="hasToggleColumn" class="vt-editable__toggle">
                                     <button
-                                        v-if="showRemoveRow"
+                                        v-if="entry.expandable && collapsible"
                                         type="button"
-                                        class="vt-editable__icon is-danger is-soft"
-                                        :title="removeRowLabel"
-                                        :aria-label="`${removeRowLabel} ${firstIndex + offset + 1}`"
-                                        @click="emit('remove-row', row, firstIndex + offset)"
+                                        class="vt-editable__icon"
+                                        :title="entry.expanded ? collapseRowLabel : expandRowLabel"
+                                        :aria-label="entry.expanded ? collapseRowLabel : expandRowLabel"
+                                        :aria-expanded="entry.expanded ? 'true' : 'false'"
+                                        @click="toggleRow(entry.row, entry.rowIndex)"
                                     >
-                                        <i class="ri-delete-bin-5-line" aria-hidden="true"></i>
+                                        <i :class="entry.expanded ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'" aria-hidden="true"></i>
                                     </button>
-                                </slot>
-                            </td>
-                        </tr>
+                                </td>
+                                <template v-for="(column, columnIndex) in columns" :key="columnId(column, columnIndex)">
+                                    <!-- La celda propia de la app trae su <td>. -->
+                                    <slot
+                                        v-if="column.ownCell"
+                                        :name="`cell-${columnId(column, columnIndex)}`"
+                                        v-bind="slotScope(entry, column, columnIndex)"
+                                    >
+                                        <slot name="cell" v-bind="slotScope(entry, column, columnIndex)" />
+                                    </slot>
+                                    <td v-else :class="[alignClass(column), column.cellClass]">
+                                        <slot :name="`cell-${columnId(column, columnIndex)}`" v-bind="slotScope(entry, column, columnIndex)">
+                                            <slot name="cell" v-bind="slotScope(entry, column, columnIndex)">
+                                                {{ cellValue(entry.row, column) }}
+                                            </slot>
+                                        </slot>
+                                    </td>
+                                </template>
+                                <td v-if="hasActionsColumn" class="vt-editable__actions">
+                                    <slot
+                                        name="row-actions"
+                                        :row="entry.row"
+                                        :rowIndex="entry.rowIndex"
+                                        :isChild="entry.isChild"
+                                        :parent="entry.parent"
+                                        :childIndex="entry.childIndex"
+                                    >
+                                        <button
+                                            v-if="showRemoveRow"
+                                            type="button"
+                                            class="vt-editable__icon is-danger is-soft"
+                                            :title="removeRowLabel"
+                                            :aria-label="`${removeRowLabel} ${entry.rowIndex + 1}`"
+                                            @click="emit('remove-row', entry.row, entry.rowIndex, rowContext(entry))"
+                                        >
+                                            <i class="ri-delete-bin-5-line" aria-hidden="true"></i>
+                                        </button>
+                                    </slot>
+                                </td>
+                            </tr>
+                            <tr v-else class="vt-editable__add-child-row">
+                                <td v-if="leadingColumns" :colspan="leadingColumns"></td>
+                                <td :colspan="columns.length + (hasActionsColumn ? 1 : 0)">
+                                    <slot name="add-child-row" :row="entry.row" :rowIndex="entry.rowIndex" :add="() => emit('add-child-row', entry.row, entry.rowIndex)">
+                                        <button
+                                            type="button"
+                                            class="vt-editable__add-row-button"
+                                            @click="emit('add-child-row', entry.row, entry.rowIndex)"
+                                        >
+                                            <i class="ri-corner-down-right-line vt-editable__connector" aria-hidden="true"></i>
+                                            <i class="ri-add-line" aria-hidden="true"></i>
+                                            {{ addChildRowLabel }}
+                                        </button>
+                                    </slot>
+                                </td>
+                            </tr>
+                        </template>
                     </template>
                 </tbody>
 
@@ -515,6 +847,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
     --vt-danger: var(--vz-danger, #f06548);
     --vt-danger-rgb: var(--vz-danger-rgb, 240, 101, 72);
     --vt-zebra: rgba(var(--vz-body-color-rgb, 33, 37, 41), 0.025);
+    --vt-child-bg: var(--vz-light-bg-subtle, rgba(var(--vz-body-color-rgb, 33, 37, 41), 0.02));
     --vt-cell-x: 0.75rem;
     --vt-cell-y: 0.6rem;
     --vt-card-x: var(--vz-card-spacer-x, 1rem);
@@ -735,6 +1068,65 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 .vt-editable__table .vt-editable__actions {
     width: 1%;
     text-align: center;
+}
+
+/* ---------- Selección y filas hijas ---------- */
+
+.vt-editable__table .vt-editable__select,
+.vt-editable__table .vt-editable__toggle {
+    width: 1%;
+    text-align: center;
+}
+
+.vt-editable__table .vt-editable__toggle {
+    padding-inline: 0.25rem;
+}
+
+.vt-editable__check {
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    accent-color: var(--vt-primary);
+    cursor: pointer;
+    vertical-align: middle;
+}
+
+.vt-editable__check:disabled {
+    cursor: default;
+}
+
+.vt-editable__row.is-selected > td {
+    background-color: rgba(var(--vt-primary-rgb), 0.06);
+}
+
+/* Fila hija: tono suave y una marca del primario a la izquierda de la primera columna de datos. */
+.vt-editable__row.is-child > td,
+.vt-editable__row.is-child > :deep(td) {
+    background-color: var(--vt-child-bg);
+}
+
+.vt-editable__add-child-row td {
+    background-color: var(--vt-child-bg);
+    padding-block: 0.4rem;
+}
+
+.vt-editable__connector {
+    color: var(--vt-muted);
+    margin-right: 0.15rem;
+}
+
+/* Celdas propias de la app (`ownCell`): las mismas líneas que las demás. */
+.vt-editable__row > :deep(td) {
+    vertical-align: middle;
+    border-bottom: var(--vt-line);
+}
+
+.vt-editable.is-bordered .vt-editable__row > :deep(td + td) {
+    border-left: var(--vt-line);
+}
+
+.vt-editable__table tbody > .vt-editable__row:last-child > :deep(td) {
+    border-bottom: 0;
 }
 
 /* ---------- Vacíos ---------- */
